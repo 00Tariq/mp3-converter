@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MP3 Slow + Low Converter</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, Segoe UI, sans-serif; }
+    body { margin: 0; background: #10131b; color: #f3f5f9; }
+    main { max-width: 760px; margin: 40px auto; padding: 28px; }
+    .panel { background: #1a2030; border: 1px solid #30394c; border-radius: 18px; padding: 24px; }
+    h1 { margin-top: 0; font-size: clamp(1.7rem, 5vw, 2.4rem); }
+    p, .muted { color: #aeb8ca; }
+    label { display: block; font-weight: 650; margin: 18px 0 8px; }
+    input, select, button { font: inherit; }
+    input[type=file], select { width: 100%; box-sizing: border-box; padding: 12px; color: #f3f5f9; background: #111827; border: 1px solid #46516a; border-radius: 10px; }
+    input[type=range] { width: 100%; accent-color: #9c8cff; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .value { color: #c9c1ff; float: right; }
+    .check { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+    .check input { width: 18px; height: 18px; }
+    button, .download { display: inline-block; border: 0; border-radius: 10px; padding: 13px 18px; background: #8d7aff; color: #101020; font-weight: 750; cursor: pointer; text-decoration: none; }
+    button { width: 100%; margin-top: 24px; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .status { margin-top: 18px; padding: 12px; border-radius: 10px; background: #111827; white-space: pre-wrap; }
+    .part { border-top: 1px solid #354057; padding: 16px 0; }
+    audio { width: 100%; margin: 10px 0; }
+    .hidden { display: none; }
+    @media (max-width: 600px) { main { margin: 12px auto; padding: 14px; } .grid { grid-template-columns: 1fr; gap: 0; } }
+  </style>
+</head>
+<body>
+<main>
+  <section class="panel">
+    <h1>🎧 MP3 Slow + Low Converter</h1>
+    <p>Upload an MP3, slow it down, lower its pitch, and split the complete result into smaller MP3 files.</p>
+
+    <label for="apiUrl">Processing server URL</label>
+    <input id="apiUrl" type="url" placeholder="Paste your Render URL here (https://...onrender.com)">
+    <p class="muted">We'll fill this in after the Render service is deployed.</p>
+
+    <label for="file">Choose an MP3 file</label>
+    <input id="file" type="file" accept=".mp3,audio/mpeg">
+
+    <div class="grid">
+      <div>
+        <label for="speed">Export speed <span class="value" id="speedValue">0.30x</span></label>
+        <input id="speed" type="range" min="0.10" max="1.00" step="0.05" value="0.30">
+      </div>
+      <div>
+        <label for="pitch">Pitch shift <span class="value" id="pitchValue">-12 semitones</span></label>
+        <input id="pitch" type="range" min="-24" max="0" step="1" value="-12">
+      </div>
+      <div>
+        <label for="partSeconds">Part length</label>
+        <select id="partSeconds">
+          <option value="30">0:30</option><option value="60">1:00</option>
+          <option value="90" selected>1:30</option><option value="120">2:00</option>
+          <option value="150">2:30</option><option value="180">3:00</option>
+          <option value="239">3:59</option>
+        </select>
+      </div>
+      <div>
+        <label for="bitrate">MP3 bitrate</label>
+        <select id="bitrate">
+          <option>320k</option><option>256k</option><option>192k</option>
+        </select>
+      </div>
+    </div>
+
+    <label class="check"><input id="splitEnabled" type="checkbox" checked> Split into parts</label>
+    <button id="process">Process audio</button>
+    <div id="status" class="status" role="status">Ready when you are.</div>
+    <section id="results" class="hidden">
+      <h2>Processed parts</h2>
+      <a id="zipDownload" class="download" href="#" download>Download all parts (ZIP)</a>
+      <div id="parts"></div>
+    </section>
+  </section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let currentZipUrl = null;
+  $("speed").addEventListener("input", () => $("speedValue").textContent = Number($("speed").value).toFixed(2) + "x");
+  $("pitch").addEventListener("input", () => $("pitchValue").textContent = $("pitch").value + " semitones");
+
+  $("process").addEventListener("click", async () => {
+    const api = $("apiUrl").value.trim().replace(/\/+$/, "");
+    const file = $("file").files[0];
+    if (!api) return $("status").textContent = "Please enter your Render processing-server URL first.";
+    if (!file) return $("status").textContent = "Please choose an MP3 file first.";
+    if (!file.name.toLowerCase().endsWith(".mp3")) return $("status").textContent = "Please choose an MP3 file.";
+    const button = $("process");
+    button.disabled = true;
+    $("results").classList.add("hidden");
+    $("status").textContent = "Uploading and processing your audio. This can take a while for long files—please keep this page open.";
+    const form = new FormData();
+    form.append("file", file);
+    form.append("speed", $("speed").value);
+    form.append("pitch", $("pitch").value);
+    form.append("split_enabled", $("splitEnabled").checked ? "true" : "false");
+    form.append("part_seconds", $("partSeconds").value);
+    form.append("bitrate", $("bitrate").value);
+    try {
+      const response = await fetch(api + "/api/process", { method: "POST", body: form });
+      if (!response.ok) {
+        let message = "Server error (" + response.status + ").";
+        try { const detail = await response.json(); message = detail.detail || message; } catch (_) {}
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const zip = await JSZip.loadAsync(blob);
+      if (currentZipUrl) URL.revokeObjectURL(currentZipUrl);
+      currentZipUrl = URL.createObjectURL(blob);
+      $("zipDownload").href = currentZipUrl;
+      $("zipDownload").download = file.name.replace(/\.mp3$/i, "") + "_parts.zip";
+      $("parts").innerHTML = "";
+      const names = Object.keys(zip.files).filter(name => !zip.files[name].dir).sort();
+      for (const name of names) {
+        const partBlob = await zip.files[name].async("blob");
+        const url = URL.createObjectURL(partBlob);
+        const item = document.createElement("div");
+        item.className = "part";
+        const heading = document.createElement("strong");
+        heading.textContent = name;
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.src = url;
+        const link = document.createElement("a");
+        link.className = "download";
+        link.href = url;
+        link.download = name;
+        link.textContent = "Download this part";
+        item.append(heading, audio, document.createElement("br"), link);
+        $("parts").append(item);
+      }
+      $("results").classList.remove("hidden");
+      $("status").textContent = "Done! Created " + names.length + " part(s).";
+    } catch (error) {
+      $("status").textContent = "Processing failed: " + error.message + "\nCheck that the Render server URL is correct and the server is awake.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
